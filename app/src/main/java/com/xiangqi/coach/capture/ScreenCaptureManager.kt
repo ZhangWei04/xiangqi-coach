@@ -15,7 +15,7 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 
 /**
- * 基于 Android MediaProjection 的按需截屏管理器。
+ * 基于 Android MediaProjection 的按需截屏管理器（兼容 Android 14/15 必需的 Callback 注册）。
  */
 class ScreenCaptureManager(private val context: Context) {
 
@@ -23,6 +23,7 @@ class ScreenCaptureManager(private val context: Context) {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var handlerThread: HandlerThread? = null
+    private var projectionCallback: MediaProjection.Callback? = null
     private var width: Int = 0
     private var height: Int = 0
 
@@ -43,6 +44,15 @@ class ScreenCaptureManager(private val context: Context) {
 
         handlerThread = HandlerThread("ScreenCaptureThread").apply { start() }
         val handler = Handler(handlerThread!!.looper)
+
+        // Android 14+ (API 34+) 强制要求在 createVirtualDisplay 之前注册 Callback，否则会直接闪退
+        val cb = object : MediaProjection.Callback() {
+            override fun onStop() {
+                releaseDisplayOnly()
+            }
+        }
+        projectionCallback = cb
+        projection.registerCallback(cb, handler)
 
         imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         virtualDisplay = projection.createVirtualDisplay(
@@ -88,12 +98,26 @@ class ScreenCaptureManager(private val context: Context) {
         }
     }
 
-    fun stop() {
+    private fun releaseDisplayOnly() {
         virtualDisplay?.release()
         virtualDisplay = null
         imageReader?.close()
         imageReader = null
-        mediaProjection?.stop()
+    }
+
+    fun stop() {
+        releaseDisplayOnly()
+        projectionCallback?.let { cb ->
+            try {
+                mediaProjection?.unregisterCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+        projectionCallback = null
+        try {
+            mediaProjection?.stop()
+        } catch (_: Exception) {
+        }
         mediaProjection = null
         handlerThread?.quitSafely()
         handlerThread = null
