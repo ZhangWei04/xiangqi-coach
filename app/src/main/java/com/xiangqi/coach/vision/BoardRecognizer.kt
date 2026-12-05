@@ -501,7 +501,7 @@ class BoardRecognizer(private val context: Context) {
         var sumRB = 0f
         var sumRG = 0f
         for (i in 0 until n) {
-            if (p90 - grays[i] > 55f) {
+            if (p90 - grays[i] > 55f && grays[i] < 140f) {
                 inkCount++
                 sumRB += (reds[i] - blues[i])
                 sumRG += (reds[i] - greens[i])
