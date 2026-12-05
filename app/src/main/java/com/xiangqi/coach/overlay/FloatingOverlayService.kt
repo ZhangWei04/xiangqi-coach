@@ -102,9 +102,11 @@ class FloatingOverlayService : Service() {
         autoAnalyze = intent?.getBooleanExtra(EXTRA_AUTO_ANALYZE, true) ?: true
         isDemoMode = intent?.getBooleanExtra(EXTRA_DEMO_MODE, false) ?: false
 
-        startForegroundSafely()
+        // 仅在真正开启录屏模式时调用 mediaProjection 前台服务，避免离线演示在 Android 14+ 触发 SecurityException
+        if (!isDemoMode) {
+            startForegroundSafely()
+        }
 
-        // 先显示悬浮窗，确保即使录屏初始化异常也能看到提示
         if (expandedView == null) {
             setupOverlayViews()
             observeEngineUpdates()
@@ -121,7 +123,11 @@ class FloatingOverlayService : Service() {
                     captureManager = ScreenCaptureManager(applicationContext).also {
                         it.start(resultCode, resultData)
                     }
-                    tvStatus.text = "屏幕识别已就绪（开局可长按重新识别校准）"
+                    tvStatus.text = if (recognizer.hasTemplates()) {
+                        "已加载棋盘模板，自动监测中"
+                    } else {
+                        "开局画面长按「重新识别」可精准校准"
+                    }
                 } catch (e: Exception) {
                     tvStatus.text = "录屏启动失败：${e.message}"
                 }
@@ -169,12 +175,7 @@ class FloatingOverlayService : Service() {
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val type = if (isDemoMode) 0 else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            if (type != 0) {
-                startForeground(NOTIF_ID, notification, type)
-            } else {
-                startForeground(NOTIF_ID, notification)
-            }
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         } else {
             startForeground(NOTIF_ID, notification)
         }
@@ -195,11 +196,19 @@ class FloatingOverlayService : Service() {
         btnPause = panel.findViewById(R.id.btnPause)
         miniBoardView = panel.findViewById(R.id.miniBoardView)
 
+        // 略微收紧迷你棋盘高度与边距，防止遮挡大棋盘底部
+        val density = resources.displayMetrics.density
+        miniBoardView.layoutParams = miniBoardView.layoutParams.apply {
+            width = (120 * density).toInt()
+            height = (134 * density).toInt()
+        }
+        val pad = (8 * density).toInt()
+        panel.setPadding(pad, pad, pad, pad)
+
         val btnCollapse = panel.findViewById<TextView>(R.id.btnCollapse)
         val btnRecognize = panel.findViewById<TextView>(R.id.btnRecognize)
         val btnClose = panel.findViewById<TextView>(R.id.btnClose)
 
-        // 强制单行避免窄屏换行
         tvScore.isSingleLine = true
         btnCollapse.isSingleLine = true
         btnRecognize.isSingleLine = true
@@ -215,7 +224,6 @@ class FloatingOverlayService : Service() {
                 triggerSingleRecognition(forceCalibrate = false)
             }
         }
-        // 长按「重新识别」：在开局初始盘面一键采集 14 种棋子模板
         btnRecognize.setOnLongClickListener {
             if (!isDemoMode) {
                 triggerSingleRecognition(forceCalibrate = true)
@@ -236,7 +244,6 @@ class FloatingOverlayService : Service() {
 
         btnClose.setOnClickListener { stopSelf() }
 
-        // 点击迷你棋盘：切换当前走棋方（红/黑）并立即重新分析
         miniBoardView.setOnClickListener {
             val board = currentBoard ?: return@setOnClickListener
             val flippedTurn = board.copy(sideToMove = board.sideToMove.opposite())
@@ -244,7 +251,6 @@ class FloatingOverlayService : Service() {
             miniBoardView.updateBoard(flippedTurn, null)
             runAnalysisOnBoard(flippedTurn)
         }
-        // 长按迷你棋盘：切换上下视角
         miniBoardView.setOnLongClickListener {
             val board = currentBoard ?: return@setOnLongClickListener true
             val flippedView = board.copy(blackAtBottom = !board.blackAtBottom)
@@ -253,18 +259,17 @@ class FloatingOverlayService : Service() {
             true
         }
 
-        // 悬浮窗宽度设为屏幕宽度的 94%，还原宽屏卡片排版，避免文字挤压换行
+        // 紧贴底部边缘 (y = 8) 且占屏宽 94%，不遮挡大棋盘底线
         val panelWidth = (resources.displayMetrics.widthPixels * 0.94f).toInt()
         expandedParams = createLayoutParams(
             width = panelWidth,
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
             x = 0,
-            y = 48
+            y = 8
         )
         attachDragListener(panel, expandedParams!!)
         windowManager.addView(panel, expandedParams)
 
-        // 准备收起态悬浮球
         val bubble = inflater.inflate(R.layout.overlay_collapsed, null)
         collapsedView = bubble
         collapsedParams = createLayoutParams(
@@ -375,7 +380,7 @@ class FloatingOverlayService : Service() {
                 val ok = withContext(Dispatchers.IO) { recognizer.calibrateFromOpeningFrame(frame) }
                 Toast.makeText(
                     applicationContext,
-                    if (ok) "开局棋子模板校准成功！" else "未检测到完整开局棋盘",
+                    if (ok) "开局棋子模板校准成功并已保存！" else "请在未走子的完整 32 子开局盘面长按校准",
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -451,7 +456,6 @@ class FloatingOverlayService : Service() {
                 "→ 单步推荐"
             }
 
-            // 备选着法 (MultiPV 2 & 3)
             val alts = listOfNotNull(
                 state.pvLines[2]?.moves?.firstOrNull()?.let { XiangqiNotation.uciToChinese(board, it) },
                 state.pvLines[3]?.moves?.firstOrNull()?.let { XiangqiNotation.uciToChinese(board, it) }
