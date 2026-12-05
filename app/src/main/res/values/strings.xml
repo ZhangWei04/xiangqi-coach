@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">象棋学棋小窗助手</string>
+    <string name="notification_channel_name">象棋AI悬浮窗服务</string>
+    <string name="notification_title">皮卡鱼象棋助手运行中</string>
+    <string name="notification_text">正在后台提供悬浮窗棋局分析，点击返回主界面</string>
+</resources>

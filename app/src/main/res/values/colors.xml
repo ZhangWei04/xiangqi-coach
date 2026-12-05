@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_dark">#141820</color>
+    <color name="card_dark">#1E2430</color>
+    <color name="overlay_bg">#E8181D26</color>
+    <color name="overlay_btn_bg">#CC2B3342</color>
+    <color name="overlay_btn_stroke">#33FFFFFF</color>
+    <color name="text_primary">#F3F5F8</color>
+    <color name="text_secondary">#A6B0C3</color>
+    <color name="accent_gold">#F5D061</color>
+    <color name="accent_red">#F27D72</color>
+    <color name="accent_green">#6EE7B7</color>
+    <color name="accent_blue">#60A5FA</color>
+</resources>
