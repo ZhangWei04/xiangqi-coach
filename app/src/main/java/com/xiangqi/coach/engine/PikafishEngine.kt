@@ -205,7 +205,7 @@ class PikafishEngine(private val context: Context) {
             }
 
             line.startsWith("info ") && line.contains(" pv ") -> {
-                val tokens = line.split(Regex("\s+"))
+                val tokens = line.split(Regex("\\s+"))
                 var depth = _analysis.value.depth
                 var timeMs = _analysis.value.timeMs
                 var multiPv = 1
@@ -254,7 +254,7 @@ class PikafishEngine(private val context: Context) {
             }
 
             line.startsWith("bestmove ") -> {
-                val best = line.split(Regex("\s+")).getOrNull(1)
+                val best = line.split(Regex("\\s+")).getOrNull(1)
                 _analysis.value = _analysis.value.copy(
                     bestMoveUci = if (best == "(none)") null else best,
                     isSearching = false,
