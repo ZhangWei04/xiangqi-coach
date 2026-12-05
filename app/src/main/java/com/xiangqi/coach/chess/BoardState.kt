@@ -197,7 +197,7 @@ data class BoardState(
             "rnbakabnr/9/1c5c1/p1p1p1p1p/9/6P2/P1P1P3P/1C5C1/9/RNBAKABNR b - - 0 1"
 
         fun fromFen(fen: String, blackAtBottom: Boolean = false): BoardState? {
-            val parts = fen.trim().split(Regex("\s+"))
+            val parts = fen.trim().split(Regex("\\s+"))
             if (parts.isEmpty()) return null
             val rows = parts[0].split('/')
             if (rows.size != 10) return null
