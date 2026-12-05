@@ -104,22 +104,28 @@ class FloatingOverlayService : Service() {
 
         startForegroundSafely()
 
+        // 先显示悬浮窗，确保即使录屏初始化异常也能看到提示
+        if (expandedView == null) {
+            setupOverlayViews()
+            observeEngineUpdates()
+        }
+
         if (!isDemoMode) {
             val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 ?: Activity.RESULT_CANCELED
             @Suppress("DEPRECATION")
             val resultData: Intent? = intent?.getParcelableExtra(EXTRA_RESULT_DATA)
             if (resultCode == Activity.RESULT_OK && resultData != null) {
-                captureManager?.stop()
-                captureManager = ScreenCaptureManager(applicationContext).also {
-                    it.start(resultCode, resultData)
+                try {
+                    captureManager?.stop()
+                    captureManager = ScreenCaptureManager(applicationContext).also {
+                        it.start(resultCode, resultData)
+                    }
+                    tvStatus.text = "屏幕识别已就绪（开局可长按重新识别校准）"
+                } catch (e: Exception) {
+                    tvStatus.text = "录屏启动失败：${e.message}"
                 }
             }
-        }
-
-        if (expandedView == null) {
-            setupOverlayViews()
-            observeEngineUpdates()
         }
 
         engine.start(threads = threads)
@@ -193,6 +199,13 @@ class FloatingOverlayService : Service() {
         val btnRecognize = panel.findViewById<TextView>(R.id.btnRecognize)
         val btnClose = panel.findViewById<TextView>(R.id.btnClose)
 
+        // 强制单行避免窄屏换行
+        tvScore.isSingleLine = true
+        btnCollapse.isSingleLine = true
+        btnRecognize.isSingleLine = true
+        btnPause.isSingleLine = true
+        btnClose.isSingleLine = true
+
         btnCollapse.setOnClickListener { collapseOverlay() }
 
         btnRecognize.setOnClickListener {
@@ -240,20 +253,32 @@ class FloatingOverlayService : Service() {
             true
         }
 
-        expandedParams = createLayoutParams(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 80)
+        // 悬浮窗宽度设为屏幕宽度的 94%，还原宽屏卡片排版，避免文字挤压换行
+        val panelWidth = (resources.displayMetrics.widthPixels * 0.94f).toInt()
+        expandedParams = createLayoutParams(
+            width = panelWidth,
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+            x = 0,
+            y = 48
+        )
         attachDragListener(panel, expandedParams!!)
         windowManager.addView(panel, expandedParams)
 
         // 准备收起态悬浮球
         val bubble = inflater.inflate(R.layout.overlay_collapsed, null)
         collapsedView = bubble
-        collapsedParams = createLayoutParams(Gravity.END or Gravity.CENTER_VERTICAL, 20, 0)
+        collapsedParams = createLayoutParams(
+            width = WindowManager.LayoutParams.WRAP_CONTENT,
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL,
+            x = 20,
+            y = 0
+        )
         attachDragListener(bubble, collapsedParams!!, onClick = { expandOverlay() })
     }
 
-    private fun createLayoutParams(gravity: Int, x: Int, y: Int): WindowManager.LayoutParams {
+    private fun createLayoutParams(width: Int, gravity: Int, x: Int, y: Int): WindowManager.LayoutParams {
         return WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            width,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
