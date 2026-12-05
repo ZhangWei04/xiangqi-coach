@@ -2,11 +2,9 @@ package com.xiangqi.coach.vision
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Rect
-import android.graphics.Typeface
+import android.util.Base64
 import com.xiangqi.coach.chess.BoardState
 import com.xiangqi.coach.chess.Piece
 import com.xiangqi.coach.chess.Side
@@ -18,20 +16,19 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * 经真实手机截图验证的 100% 精准象棋棋盘与棋子识别器（纯 Kotlin）：
- * 1. 亮木色阈值 (V >= 0.60) 排除上方深棕桌面背景，结合象棋标准高宽比 1.108 锁定精准 9×10 网格；
- * 2. 局部灰度标准差 (std >= 22) + 相对局部背景暗度差精准判空/判子，红黑墨迹以 (R-B, R-G) 区分，
- *    完美兼容天天象棋等红棕色棋子皮肤；
- * 3. 绿通道内圆归一化互相关 (NCC) + ±2px 平移不变匹配，红黑字迹对比度拉满；
- * 4. 严格 32 子初始开局自动校准并持久化到本地，附合法子数约束。
+ * 旗舰优化版纯 Kotlin 象棋棋盘与棋子识别器：
+ * 1. 内置天天象棋木质棋盘 14 种棋子预训练模板（开箱即用，中局/残局任意时刻打开小窗都能直接精准识别，无需必须从开局启动）；
+ * 2. 采用双线性插值缩放 (Bitmap.createScaledBitmap filter=true) 消除细笔画锯齿与漏采样；
+ * 3. ±3px 平移不变匹配 + 帧间时序稳定加权（未移动棋子保持身份稳定，杜绝中后期突然跳变）；
+ * 4. 亮木色棋盘定位 + 绝对暗度阈值 (gray < 140) 彻底过滤白色发光走子起点圆点。
  */
 class BoardRecognizer(private val context: Context) {
 
     private val templateSize = 24
     private val maskIndices: IntArray
     private val templates = mutableMapOf<Piece, FloatArray>()
-    private val fallbackTemplates = mutableMapOf<Piece, FloatArray>()
-    private val cacheFile: File get() = File(context.filesDir, "piece_templates_v3.bin")
+    private val builtinTemplates = mutableMapOf<Piece, FloatArray>()
+    private val cacheFile: File get() = File(context.filesDir, "piece_templates_v4.bin")
 
     init {
         val list = mutableListOf<Int>()
@@ -45,7 +42,7 @@ class BoardRecognizer(private val context: Context) {
             }
         }
         maskIndices = list.toIntArray()
-        buildFallbackFontTemplates()
+        loadBuiltinTemplates()
         loadTemplatesFromDisk()
     }
 
@@ -55,35 +52,32 @@ class BoardRecognizer(private val context: Context) {
         val calibrated: Boolean
     )
 
-    fun hasTemplates(): Boolean = templates.size >= 14
+    fun hasTemplates(): Boolean = templates.size >= 14 || builtinTemplates.size >= 14
 
-    private fun buildFallbackFontTemplates() {
-        val charMap = mapOf(
-            Piece.RED_KING to "帥", Piece.RED_ADVISOR to "仕", Piece.RED_BISHOP to "相",
-            Piece.RED_KNIGHT to "馬", Piece.RED_ROOK to "車", Piece.RED_CANNON to "炮",
-            Piece.RED_PAWN to "兵",
-            Piece.BLACK_KING to "將", Piece.BLACK_ADVISOR to "士", Piece.BLACK_BISHOP to "象",
-            Piece.BLACK_KNIGHT to "馬", Piece.BLACK_ROOK to "車", Piece.BLACK_CANNON to "炮",
-            Piece.BLACK_PAWN to "卒"
+    private fun loadBuiltinTemplates() {
+        val encoded = mapOf(
+            Piece.RED_ADVISOR to "OyQG8+SthooTwq+ZjIyLhouIiYsd/qCQgYiNjIyMjZGLi7AcG6qPjpKmz+GhlbLe3bm9pyU5Cub3FSs+Nr6hzjJAMx3KphE/RkpNUVNPOMWlzz9LSUo5yqUJQkpKTlVYUzq+lMc/SEdKSzW4pRNBR01TU1BHEaCMvThDREVIJ6qoKUFISEQzFOGkioed0uDxCSYMpawxOQfr17GXhoGGiIuJio+gv/+ntzYls5mMiIiJh4WGhoSFiI2WAqK/Nye6pJeTkpaXo6uimJKPkJAGmME7OvfS3fYHDxUsOScOAfDi1CzL0jdAQT5BRkhLTE1PT0pGQkE9NCs7QEFIS0lKS0xQUE9NTEpKRD8+P0JERkhISkpMTU1LSEhJQEE/QERFRkdJSElLSklHRkFAQkJERkdISUlKSUdGP0FDREdHSUlJSkhFP0NFRUZGR0c=",
+            Piece.RED_BISHOP to "zukePC/Qk/ea+Dg+Qz4vy4+moJaPj9EfQEZFL8mXjpGPkqSDko66EzhDLcGQuufzAAeaiYuSl5mm3TQsu4z2PDszKyqHlJCvx6eYzDEpuIzA6trIwreNsu6x4DgkIDRGG6qPl5OMi4uKjMwbGq/sREdJSEoToo6bt8rW192+NT8Sou1DR0hHSQmaoPEzPT84OAdAQBSn8ENFRERA95W8J0VBQTc1Bj8/FLD0Q0FERC7Ji57Cy8a+ws63Pj0Qr/9CRj0X0JGLj46Ig4mEgYM+PhOxB0BDMMiNjJOesbi1qJiQjj8/G8YNQUE5AeP0BBUpMSocCv/vQTklMz5ERUE3QEFEREVBPj08Pz07PD5AQEBAQENGR0VBPz0+PTw7Pj9AQEBBQ0ZHRkI+Pzo5Oz4+P0BBQ0VGREI+Ojw8Pj5AQUNFRURBOz4/P0BEQ0I=",
+            Piece.RED_CANNON to "PxW3go223N0VQgC+uZiHh4mLkIeZFzswLjjckbLnBQGqtseYFvokS0wBleE3JPCe4jX8kqIOuLsYRvmWmKmci6YZPSCrhcAQsIu9MuyZh4GOovo3MdrIiqPpHbSTtCbknq/qCx86OvKe2YiVvBsjsZfiMt2V6C8yMBTgm7YaiqHzNzgMADU60437EdylkIaqBT+b3zM8PkdGSCfEi/g2NfvOzRI+QeYrPkFDREhKKcGNxgAFCh0xODo9NUBBQUJERkk0y46Lh4SNpMfd+xpAQEJCQ0VJTEHXiY2KiYaIh4eJlENEQkJERkhKRhf5CQ4A0qSNhISCQUFCQ0ZHSUVAQkJERzwe67qeQkFBQ0RFRkRDQkNERkVBNishQUJCQkRDQ0NDRUZGRURBPjs9QEBBQkJEREVGRENBOjw/QEBBQkRFRUNDOj8+P0JDQ0M=",
+            Piece.RED_KING to "oY+/LQmhlpqLiIuQ5Dcap7AJL8ybp77Fzxk/HqrHMETXlgEWJDcxPUZAG6rePUbXmfvp4dLLydPpBDf+pPBESdCX+TqBhYSFiJCbwirXnPpFS8iT9zeThoaKnKCZrQAur5cHRkPKlPQ3MKDQ/RgjEa65KBqcmQ1FQ8yV9DcyuyAzLxjilb0m1Z2iEEVCzZX0NzKmzc3Ioo+It/ydoLwkRUK+lfQ3M5OPiomGhoS0rYytCz5EOKyV9Tk4l5mpvcvY5fzf4xU7RUcunpb6ODzyCB4uMjI3QDY5PUBGRiyamP86PDg9PDs7Ozo/OjtCRUVDMqScBjs8PDw7PD08Pj0/SkZDPkjTxyc5PDo5OTk6Ojo7Oz4/QDwrKTY2OTg3OTk5OTk6PT89OTg0NTY3Njc4ODk6PT49OTc2ODs5OTk5Oj0/PTk4MzY2Njg9Pj4=",
+            Piece.RED_KNIGHT to "wdji7MWRn9nK/vbr3MCbipOil56Wm5mYnJ6dj5afuM3U0ruZnMD0Ikg+vpWmHU1KSUYZoqH5MT4yDeWgkZS/wcDCxs3mk5W+u7CYjIGHj4uMioqJiYlKu5WWkY2MjpCQoKelp62tpJ2OjRamlZyrx/AYMEE2QUs+HC8/MzIoC9fxGDckOV9hM9ArV0PSyAg5Uk/6GUtONtDmVljynhhVWBGltNw9O6ohUU0EoNFdUeapIWBgS82cvjH4uD1TTwXBBlxaKRdcX1pgNP4dN7zvUFJSSDxUWzcJBAQEBAMCBfzNnjNYVFNXWFpZKtSfk5OTlI6Rjo+mX1dUWlhaX1dK7amTj5GPjpKbWlhXV1lbXFtaVz8S3bmvr7PCV1ZVWFpbW1laWllWTUJFRVNSVVdZWVhaXFtdW1VTU1NUV1lYWl1fXVxYUVVXVlhcW1s=",
+            Piece.RED_PAWN to "qZqGgYKDgoKWj4uMk5ignZKMjY/aqLrgDC02NxS0uO4RDz/ctRNTWVxdU/acvzpRUVVNLcGb0/v59OjRnYWf7AgZMkYK1JGJi4aBgoKCg4OIiYSJstabkYqIh4mPlaa3ureomI+Kh4iKjYmMlZ7C9xgoQE9RSjkqGva4mZCJrdwQK0BGRkZXXlxUSFhbVEMo+LkwREEpEfPV0iVgY0T6ECgqNUJJNSH91aeYlqbKL2FiQ8yfoaOu0wQy45SKjJKiwAxOXl1VDKWMiIaGjarrno6MotofTlhaW1tP+pqKhoiPsgavt+ISQFFWV1pcXVtI/6+Nj6DuLDVHUVdXV1hYWl9eX08p+PMLU1FRU1dYV1dXWlxeXltVTUxSUk9RU1RVVldYWlxbWVVUUk5RUlRVVVdYWVtbWFZST1FSU1RVVlhZWVhUUFBSUlRVV1c=",
+            Piece.RED_ROOK to "nam8wqOfxOHcESsoEOmnk8Lv8+6Yr7e3qJyQi5GZmJmVkcOhobPg9/rytqn0OEEuDOjhkrX0DQHy8uWwlsfe3ubq68iYkJOfmJOIj46LkpWPl5GOjorwmpqpzf0ZJC0iy6jhIjEpJhbwux8BIz1ITFFKSDbPn+wlLjU3P0A1Ix0YD/nt3My+q46GnJmcnrbIz9KZm5eQjoeIioaIhYmKh4mDhIWDgY2HjIiXtdbe4eazmN8F89CvkYeImarM8CpOWFtYSd+iDFdaVkIZ5rsPMUhKTVBXW1tK4qQQV15XUUxIPVFVUlFRVVdaWErlrxpaX1pYVVJSVlVUVVhYWVZM6LsqYGBZV1hZV1ZVVlhXV1dUJvdEXlxXVlZWVFRUU1VXVlRVU1tXWFVSU1FRUlRVVFRTVldYVVRQTVBSVVRTVlVXV1RRTVFTUVRWV1Q=",
+            Piece.BLACK_ADVISOR to "/OCzjpORu9qcjoqCi42Qjo2PjYuFiIqJiYuNj5GVmZKIiImDhIm259uBlrMJIA7uqoiTpM0AM05XOamJtkNbXlhAEdD7M0pIU1lZRsKWu1FXWlVRT1BJSUZER09WWDu3l8BRV1hQS0xOT09LREJIUFFZOq6SwFBVVE9LTE5NSUdFQ0RGTlQ3qZLBTlJXUExMTUxJSkZFS05NUxaekLEkSlRNS0pSUU5MTklHORv6sYuOkrHBz+PzDDVNRPwI/s+mkoWCiomFh4SEi42VvewZkYaEhYaIiIeIhYOEhIKGh4SNmA+OgYKEiZWhrrbBwbmvpZuPjJDDyZScvewYMTxDTE9HQTkuE/X7NCMlOU1SUE9OTVJUVFNRTkxNSkdKS0tNTU1OUlNTUU9MTUdHSUtLTEtMT09QT01LSUlJS0tKS0xNTk5NSkxMS0tMTE4=",
+            Piece.BLACK_BISHOP to "jJanuZ6LkbKZ0QsxT0Lfk6QWYFuVl98bDP7UnoqOyejn6JiNjpeXkIuNjZzW8d+qgYutorfb+gXvtZe0IV5na1hDJjgYNkMm9LypqJec605scmtF0McyEN+1tc4BLiLElJ7MLlYav5Sf4aSSodclST0K1MfRoJa3zsrTASQ7ygUyKf3Jt+02Pu6bl5OqF1VWW1kjCtWmotUWNxHFpq6ZxsG+/0BeYZyZreAbJ/O3rugoFaIZNcmf1i1ZvvgkIuauodApX2gFnyVqIqSWu+tILc6djrwhV2hsQb2dLG5bApaPlN2WiZjkP1xgWzfVmMtLZVdFy4+Nq9AYTFxVK+Ckha0XZF9aWTDHNEZSWEsLzKakvv9YYmBeWFgyVVFRVlRQTk9SZltnY1xeVlNUWFlaW1tcXV5gXlpZVlZYWFhZWltdX15bVldYWVlbXWA=",
+            Piece.BLACK_CANNON to "JBsGq4ufvO4ZTEwUrIWQuNTErZiXGkj8y9ajjI2OjJGMl+CSHElHRVPwlb4DJyy6wy06u5Qg/htPWQ6i1SMV6qntQz/9iaMfu7EVVAaelJqRi6wkSCMorYrIJreDtjrzmISImq4GQjbIqMyJo/css5CwKeqasfcnQE9I+ZTTjZfAKzK3nO4+3ZT1KRwcCd2auCWOrQNDQyEVPz3MlAYd4KOOh7ANQqT5Qj1DSEhJLb+PBEtFKAL4JkZE8kRFPkBFR0gqvIrSGCMpND1ARkpBRT8/P0JFSTvCg4eLiYuYsdIAKEJBPz4/QkVIRuKZpJ6ThYGGiY+fQD8/QEFGRkUrGywvGt2dhIaEQkA/P0FGRkNESkpJT0cuBdS0QT4+QERERENDSEdIR0dGRD4+QEJDQ0RERUVFRERCPkFCQkNERERERENDQEJDREREREQ=",
+            Piece.BLACK_KING to "V0YtPjKv2uLhSkVRSS/ck56SiqOT7SzP2sark5So1vssQwKF80S5h4yPpvM1WFtXUTJPD4MBWBK6s+QxWVVHPzU36Y0u14EGUFBONioVANu7p5uSjYmzrpCIEivm1LmhmImGjIyMjouMipmsmYcWDIyPlaitutkDDAwK4JOd+jjRiBwov8wSPUVESFVVUkwvprQzTeKSIVU/Mw78697Q2PpHUDaruEFS2ZQjU1D2lpGNkZLLHE9NNae4Qk/Lix1VTRyrnLDTEUJOUEctnbdATMSJFFxTSy4vQE5XWVJJSB6Ws0c6sJEXUVJVUE1PUkxGPzo13I7ZN6qfKVFRTkg5GejJsrO1tZifSu/hPlFMTirtv5iOiY2NipriQjZIR05MSElAKwjx4dLMB0VGSEpLTU9OTVBPSkRERkpLTE1OTk9TUUpIS01NTU5RVVI=",
+            Piece.BLACK_KNIGHT to "jY2PlJWQoJyYveQADhzolp7xDQqXw+nw7eDIppKUpJ+foNqVkoeMiIqLiZOj4gQIDAJOwZux4xk8WkvFlLAnWFBOT08Zl6UlWFg+EeKbjI2lnJugpa1c4IeUvbyxoY2DhoeGh4SGhIaJjUivi4mPi46aoqS/xsTCyMrIuKmjDpmQnsbtJD5UWDhPVkMDL1tWU00N1Ak8WDJDbnEztihhTcKx/DxnYuQcXl8/wNtmae2UF2VlGJacykdPpytdWP+O0F9f6bQ0aWxg2aLNR/2/TmFbD8AcXmdZU25xcnhgQFRQtfxiXFtbT2RrO/v48PLz+vkFAMmXY15bX19mbUXfj4mHiY2NioGOY2JfXFtibWRMBcWijo+Ni4mQZGJgYGRmX11fYzoB1r6ztVxbX19fX19hY2VkWEtJXF1fYGBhYWNlZmNhYF5fYGBiY2I=",
+            Piece.BLACK_PAWN to "kML1BBIlOO2dj43kTlVSVz7LkI2/jpGMtC1RUUn7mY6Oj72Li42LkNhATwmZjZyajYnKjJPWDeDD2RTRsskJQjjxqY2No/I/U1BMPeuPzEBVVlNLGtbe9SA/RTAD48yejqfV3+f4ES43PCAH8dOxlY2Gh4mLi4uIiYuPna7OmYuFgYSKj5eajYyOmZmUj42Ki4qKi4uSsN0CJBy7lLwdJQTluZyRjJWmzAcySE9QMsKYykJYVEk2Gu22DC9ASUxLTk4hq5LNSFlTTEpJSDRKS0lISUpMThqkj8tHV1NMRkZISkxKSEdISk1QGqOOyEZWUktGRkdKSkhISUpOUBmjjchFVVFKRkZHS0hHSUpMThmijNNJU1BKRkZHRkdHSUlJKrqUC01STEpIR0ZHRkVHRTAsRk5QTEtIRUhGRkhKTU1OTk1KSEZHSExNT08=",
+            Piece.BLACK_ROOK to "p52ShoSQkIuNjJm42+KrnN0PCgWb3QgYHg7trJHD6uno7NuUpq2foIiMjJiPhYeFhoM/wKC33wgbJBjEqABAQTUhCsXdhcwfJg75+u2xkbvNy9bn784hnIWNmZKcrrGqlpSfrsK8s56Jje+ZqbjhGC9FUEndpvRJVFdRNAvPSTFKTVdjZ2RZP9OV8yUpM0VWXlgnKBkC++zPxKqYioeOiouQnbrO1YuMjImJioOLhIWIio6OjYaFhYaGgoGFjqnK7P//AMKY6yQY78mul4yLsvImRl5jaWJV4JwPaWliWkYc0S5NYWBhY2VoYlThoBdsb2ZiYV9SYWFfYmNjY2FS5aonbm1mZGFhXV9fXmBgYF9X+Lo6b2tlXl5gXVlZXV5eXlpDDVhpaGFbWVpcW1xeXFxfZGZnY15aW11dXFxcXWJkZWFcXVxbWl1hY2I="
         )
-        val bmp = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK
-            textSize = 34f
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.SERIF
-            isFakeBoldText = true
+        for ((piece, b64) in encoded) {
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            if (bytes.size == maskIndices.size) {
+                val vec = FloatArray(bytes.size) { idx -> bytes[idx].toFloat() }
+                builtinTemplates[piece] = normalizeZeroMeanUnitNorm(vec)
+            }
         }
-        val fm = paint.fontMetrics
-        val baseY = 24f - (fm.ascent + fm.descent) / 2f
-
-        for ((piece, ch) in charMap) {
-            canvas.drawColor(Color.WHITE)
-            canvas.drawText(ch, 24f, baseY, paint)
-            fallbackTemplates[piece] = extractGreenCircleFeature(bmp, 24, 24, 24f, 0, 0)
-        }
-        bmp.recycle()
     }
 
     private fun saveTemplatesToDisk() {
@@ -146,7 +140,7 @@ class BoardRecognizer(private val context: Context) {
     }
 
     /**
-     * 在完整 32 子开局盘面自动采集 14 种棋子模板并持久化。
+     * 可选：如果更换了其他象棋 App 皮肤，可在完整 32 子开局盘面长按「重新识别」采集新皮肤模板。
      */
     fun calibrateFromOpeningFrame(bitmap: Bitmap): Boolean {
         val roi = detectBoardRect(bitmap) ?: return false
@@ -171,7 +165,7 @@ class BoardRecognizer(private val context: Context) {
                 val stdC = if (blackAtBottom) 8 - screenC else screenC
                 val expected = initBoard.get(stdR, stdC) ?: continue
                 val (cx, cy, cellR) = intersectionCenter(roi, screenR, screenC)
-                val feat = extractGreenCircleFeature(bitmap, cx, cy, cellR, 0, 0)
+                val feat = extractGreenCircleBilinear(bitmap, cx, cy, cellR, 0, 0)
                 buckets.getOrPut(expected) { mutableListOf() }.add(feat)
             }
         }
@@ -192,7 +186,7 @@ class BoardRecognizer(private val context: Context) {
     }
 
     /**
-     * 识别当前屏幕截图中的棋盘局面（含 ±2px 平移不变匹配与合法子数约束）。
+     * 识别当前屏幕截图中的棋盘局面（内置预训练模板 + 双线性插值 + ±3px 平移不变 + 帧间稳定性加权）。
      */
     fun recognize(bitmap: Bitmap, previousBoard: BoardState?): RecognitionResult? {
         val roi = detectBoardRect(bitmap) ?: return null
@@ -207,12 +201,12 @@ class BoardRecognizer(private val context: Context) {
 
         val blackAtBottom = previousBoard?.blackAtBottom ?: inferBlackAtBottom(detectedSides)
 
-        // 若尚未校准且当前正好是完整 32 子开局，自动完成一次开局校准并落盘
-        if (!hasTemplates() && isStrictOpeningBoard(detectedSides, blackAtBottom)) {
+        // 若正好遇到完整 32 子开局且尚未保存自定义模板，自动采一份当前机型分辨率的精确模板
+        if (templates.size < 14 && isStrictOpeningBoard(detectedSides, blackAtBottom)) {
             calibrateFromOpeningFrame(bitmap)
         }
 
-        val activeTemplates = if (hasTemplates()) templates else fallbackTemplates
+        val activeTemplates = if (templates.size >= 14) templates else builtinTemplates
 
         data class DetectedCell(
             val stdR: Int,
@@ -222,7 +216,7 @@ class BoardRecognizer(private val context: Context) {
         )
 
         val cells = mutableListOf<DetectedCell>()
-        val shifts = intArrayOf(-2, 0, 2)
+        val shifts = intArrayOf(-3, 0, 3)
 
         for (screenR in 0 until 10) {
             for (screenC in 0 until 9) {
@@ -233,7 +227,7 @@ class BoardRecognizer(private val context: Context) {
                 val feats = ArrayList<FloatArray>(9)
                 for (dx in shifts) {
                     for (dy in shifts) {
-                        feats.add(extractGreenCircleFeature(bitmap, cx, cy, cellR, dx, dy))
+                        feats.add(extractGreenCircleBilinear(bitmap, cx, cy, cellR, dx, dy))
                     }
                 }
                 cells.add(DetectedCell(stdR, stdC, side, feats))
@@ -257,6 +251,7 @@ class BoardRecognizer(private val context: Context) {
 
         for (idx in cells.indices) {
             val cell = cells[idx]
+            val prevPiece = previousBoard?.get(cell.stdR, cell.stdC)
             val legalPieces = Piece.entries.filter {
                 it.side == cell.side && isSquareLegalForPiece(it, cell.stdR, cell.stdC)
             }
@@ -268,7 +263,9 @@ class BoardRecognizer(private val context: Context) {
                     for (i in feat.indices) dot += feat[i] * tpl[i]
                     if (dot > bestDot) bestDot = dot
                 }
-                edges.add(CandidateEdge(idx, piece, bestDot))
+                // 帧间时序稳定加权：同一格同阵营且视觉匹配良好时，优先保持上一帧棋子身份，杜绝中后期跳变
+                val temporalBonus = if (prevPiece == piece && bestDot > 0.62f) 0.08f else 0f
+                edges.add(CandidateEdge(idx, piece, bestDot + temporalBonus))
             }
         }
 
@@ -344,11 +341,6 @@ class BoardRecognizer(private val context: Context) {
         }
     }
 
-    /**
-     * 精准定位亮木色棋盘区域：
-     * - 用 V >= 0.60 排除棋盘上方深棕色桌面背景；
-     * - 锁定棋盘左右边界与顶部边缘后，用象棋标准高宽比 1.108 计算底部边界，不受底行棋子或小窗干扰。
-     */
     private fun detectBoardRect(bitmap: Bitmap): Rect? {
         val w = bitmap.width
         val h = bitmap.height
@@ -392,14 +384,12 @@ class BoardRecognizer(private val context: Context) {
             return null
         }
 
-        // 向上微调至棋盘亮木最上边缘
         var topIdx = bestStart
         while (topIdx > 0 && rowWarmRatio[topIdx - 1] > 0.30f) {
             topIdx--
         }
         val topY = topIdx * step
 
-        // 扫描棋盘左右边界
         val sampleTop = bestStart * step
         val sampleBottom = min(h - 1, bestEnd * step)
         var leftX = -1
@@ -446,9 +436,6 @@ class BoardRecognizer(private val context: Context) {
         return CellCenter(cx, cy, min(stepX, stepY) * 0.45f)
     }
 
-    /**
-     * 基于局部灰度对比度与相对背景暗度差精准判子，并按墨迹 (R-B, R-G) 区分红黑（兼容红棕色皮肤）。
-     */
     private fun detectPieceSide(bitmap: Bitmap, cx: Int, cy: Int, radius: Float): Side? {
         val r = (radius * 0.62f).toInt().coerceAtLeast(6)
         val minY = max(0, cy - r)
@@ -491,7 +478,6 @@ class BoardRecognizer(private val context: Context) {
             varSum += d * d
         }
         val std = sqrt(varSum / n)
-        // 空位棋盘交叉点对比度极低，棋子内文字对比度显著
         if (std < 22f) return null
 
         val sorted = grays.sorted()
@@ -508,7 +494,7 @@ class BoardRecognizer(private val context: Context) {
             }
         }
 
-        if (inkCount.toFloat() / n < 0.06f) return null
+        if (inkCount.toFloat() / n < 0.055f) return null
 
         val avgRB = sumRB / inkCount
         val avgRG = sumRG / inkCount
@@ -516,9 +502,9 @@ class BoardRecognizer(private val context: Context) {
     }
 
     /**
-     * 提取棋子内圆的绿通道特征向量（红字和黑字在绿通道下都呈现极高对比度）。
+     * 使用双线性插值缩放提取 24×24 绿通道内圆特征，避免细笔画采样跳变。
      */
-    private fun extractGreenCircleFeature(
+    private fun extractGreenCircleBilinear(
         bitmap: Bitmap,
         cx: Int,
         cy: Int,
@@ -529,22 +515,23 @@ class BoardRecognizer(private val context: Context) {
         val half = (radius * 0.54f).toInt().coerceAtLeast(8)
         val cx2 = cx + dx
         val cy2 = cy + dy
-        val full = FloatArray(templateSize * templateSize)
-        val span = half * 2f
+        val x0 = max(0, cx2 - half)
+        val y0 = max(0, cy2 - half)
+        val x1 = min(bitmap.width, cx2 + half + 1)
+        val y1 = min(bitmap.height, cy2 + half + 1)
+        val cropW = (x1 - x0).coerceAtLeast(1)
+        val cropH = (y1 - y0).coerceAtLeast(1)
 
-        for (py in 0 until templateSize) {
-            val sy = (cy2 - half + (py + 0.5f) / templateSize * span)
-                .toInt().coerceIn(0, bitmap.height - 1)
-            for (px in 0 until templateSize) {
-                val sx = (cx2 - half + (px + 0.5f) / templateSize * span)
-                    .toInt().coerceIn(0, bitmap.width - 1)
-                full[py * templateSize + px] = Color.green(bitmap.getPixel(sx, sy)).toFloat()
-            }
-        }
+        val crop = Bitmap.createBitmap(bitmap, x0, y0, cropW, cropH)
+        val scaled = Bitmap.createScaledBitmap(crop, templateSize, templateSize, true)
+        val pixels = IntArray(templateSize * templateSize)
+        scaled.getPixels(pixels, 0, templateSize, 0, 0, templateSize, templateSize)
+        if (scaled != crop) scaled.recycle()
+        crop.recycle()
 
         val masked = FloatArray(maskIndices.size)
         for (i in maskIndices.indices) {
-            masked[i] = full[maskIndices[i]]
+            masked[i] = Color.green(pixels[maskIndices[i]]).toFloat()
         }
         return normalizeZeroMeanUnitNorm(masked)
     }
