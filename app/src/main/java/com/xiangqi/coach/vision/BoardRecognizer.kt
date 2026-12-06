@@ -227,10 +227,19 @@ class BoardRecognizer(private val context: Context) {
                 val stdR = if (blackAtBottom) 9 - screenR else screenR
                 val stdC = if (blackAtBottom) 8 - screenC else screenC
                 val (cx, cy, cellR) = intersectionCenter(roi, screenR, screenC)
-                val feats = ArrayList<FloatArray>(9)
+                val feats = ArrayList<FloatArray>(18)
+                // 常规尺度 (0.54R)
                 for (dx in shifts) {
                     for (dy in shifts) {
-                        feats.add(extractGreenCircleBilinear(bitmap, cx, cy, cellR, dx, dy))
+                        feats.add(extractGreenCircleBilinear(bitmap, cx, cy, cellR, dx, dy, 0.54f))
+                    }
+                }
+                // 点击选中放大上浮尺度 (0.63R，向上偏移 2..8px)，彻底解决点中兵/相/马时变大误认成车
+                val liftedDx = intArrayOf(-2, 0, 2)
+                val liftedDy = intArrayOf(-8, -5, -2)
+                for (dx in liftedDx) {
+                    for (dy in liftedDy) {
+                        feats.add(extractGreenCircleBilinear(bitmap, cx, cy, cellR, dx, dy, 0.63f))
                     }
                 }
                 cells.add(DetectedCell(stdR, stdC, side, feats))
@@ -627,9 +636,10 @@ class BoardRecognizer(private val context: Context) {
         cy: Int,
         radius: Float,
         dx: Int,
-        dy: Int
+        dy: Int,
+        scaleRatio: Float = 0.54f
     ): FloatArray {
-        val half = (radius * 0.54f).toInt().coerceAtLeast(8)
+        val half = (radius * scaleRatio).toInt().coerceAtLeast(8)
         val cx2 = cx + dx
         val cy2 = cy + dy
         val x0 = max(0, cx2 - half)
