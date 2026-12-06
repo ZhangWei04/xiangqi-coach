@@ -13,6 +13,9 @@ import java.io.DataOutputStream
 import java.io.File
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -199,7 +202,7 @@ class BoardRecognizer(private val context: Context) {
             }
         }
 
-        val blackAtBottom = previousBoard?.blackAtBottom ?: inferBlackAtBottom(detectedSides)
+        val blackAtBottom = inferBlackAtBottom(detectedSides, previousBoard?.blackAtBottom ?: false)
 
         // 若正好遇到完整 32 子开局且尚未保存自定义模板，自动采一份当前机型分辨率的精确模板
         if (templates.size < 14 && isStrictOpeningBoard(detectedSides, blackAtBottom)) {
@@ -251,7 +254,8 @@ class BoardRecognizer(private val context: Context) {
 
         for (idx in cells.indices) {
             val cell = cells[idx]
-            val prevPiece = previousBoard?.get(cell.stdR, cell.stdC)
+            val validPrev = previousBoard?.takeIf { it.blackAtBottom == blackAtBottom && it.validateForPikafish() == null }
+            val prevPiece = validPrev?.get(cell.stdR, cell.stdC)
             val legalPieces = Piece.entries.filter {
                 it.side == cell.side && isSquareLegalForPiece(it, cell.stdR, cell.stdC)
             }
@@ -291,16 +295,41 @@ class BoardRecognizer(private val context: Context) {
             assignedTotal++
         }
 
-        val nextSide = inferSideToMove(previousBoard, grid)
+        val nextSide = detectLastMovedSideByHalo(bitmap, roi, detectedSides)?.opposite() ?: inferSideToMove(previousBoard, grid)
         val board = BoardState(grid, nextSide, blackAtBottom)
         val avgConf = if (assignedTotal > 0) totalConf / assignedTotal else 0f
         return RecognitionResult(board, avgConf, hasTemplates())
     }
 
-    private fun inferBlackAtBottom(sides: Array<Array<Side?>>): Boolean {
+    /**
+     * 优先根据上下九宫格（将帅与士仕永不出九宫）判断红黑朝向，残局也不会判反；
+     * 仅在极端平局时才沿用上一帧方向，彻底杜绝切换 App 时第一帧把方向锁死导致全盘识别错乱。
+     */
+    private fun inferBlackAtBottom(sides: Array<Array<Side?>>, fallback: Boolean = false): Boolean {
+        var palaceScore = 0 // > 0 表示黑在下、红在上；< 0 表示红在下、黑在上
+        for (r in 0..2) {
+            for (c in 3..5) {
+                when (sides[r][c]) {
+                    Side.RED -> palaceScore += 2
+                    Side.BLACK -> palaceScore -= 2
+                    null -> Unit
+                }
+            }
+        }
+        for (r in 7..9) {
+            for (c in 3..5) {
+                when (sides[r][c]) {
+                    Side.BLACK -> palaceScore += 2
+                    Side.RED -> palaceScore -= 2
+                    null -> Unit
+                }
+            }
+        }
+        if (palaceScore != 0) return palaceScore > 0
+
         var bottomRed = 0
         var bottomBlack = 0
-        for (r in 6..9) {
+        for (r in 5..9) {
             for (c in 0 until 9) {
                 when (sides[r][c]) {
                     Side.RED -> bottomRed++
@@ -309,22 +338,89 @@ class BoardRecognizer(private val context: Context) {
                 }
             }
         }
-        return bottomBlack > bottomRed
+        return when {
+            bottomBlack > bottomRed -> true
+            bottomRed > bottomBlack -> false
+            else -> fallback
+        }
     }
 
+    /**
+     * 通过检测「最后落子棋子外圈的白色光圈」直接判断刚刚是谁走了棋（在单帧画面即可准确判断，不受帧间抖动影响）。
+     */
+    private fun detectLastMovedSideByHalo(
+        bitmap: Bitmap,
+        roi: Rect,
+        detectedSides: Array<Array<Side?>>
+    ): Side? {
+        val w = bitmap.width
+        val h = bitmap.height
+        val hsv = FloatArray(3)
+        var bestScore = 0f
+        var secondScore = 0f
+        var bestSide: Side? = null
+
+        for (r in 0 until 10) {
+            for (c in 0 until 9) {
+                val side = detectedSides[r][c] ?: continue
+                val (cx, cy, radius) = intersectionCenter(roi, r, c)
+                val r1 = radius * 0.96f
+                val r2 = radius * 1.06f
+                val r3 = radius * 1.16f
+                var white = 0
+                var total = 0
+                for (k in 0 until 36) {
+                    val angle = 2.0 * PI * k / 36.0
+                    val ca = cos(angle)
+                    val sa = sin(angle)
+                    for (rr in floatArrayOf(r1, r2, r3)) {
+                        val x = (cx + rr * ca).toInt()
+                        val y = (cy + rr * sa).toInt()
+                        if (x in 0 until w && y in 0 until h) {
+                            Color.colorToHSV(bitmap.getPixel(x, y), hsv)
+                            if (hsv[1] < 0.22f && hsv[2] > 0.72f) white++
+                            total++
+                        }
+                    }
+                }
+                val score = if (total > 0) white.toFloat() / total else 0f
+                if (score > bestScore) {
+                    secondScore = bestScore
+                    bestScore = score
+                    bestSide = side
+                } else if (score > secondScore) {
+                    secondScore = score
+                }
+            }
+        }
+        return if (bestScore >= 0.03f && bestScore >= secondScore * 1.8f) bestSide else null
+    }
+
+    /**
+     * 兜底走棋方推断：只有检测到「真实走子」（某格变空且同阵营有子落到新格）才切换走棋方，
+     * 单个棋子原地识别抖动不会再误切走棋方。
+     */
     private fun inferSideToMove(previous: BoardState?, currentGrid: Array<Array<Piece?>>): Side {
         if (previous == null) return Side.RED
-        var movedSide: Side? = null
+        val disappearedSides = mutableSetOf<Side>()
+        val appearedSides = mutableSetOf<Side>()
         for (r in 0 until 10) {
             for (c in 0 until 9) {
                 val prev = previous.get(r, c)
                 val curr = currentGrid[r][c]
-                if (prev != curr && curr != null) {
-                    movedSide = curr.side
+                if (prev != null && curr == null) {
+                    disappearedSides.add(prev.side)
+                } else if (curr != null && (prev == null || prev.side != curr.side)) {
+                    appearedSides.add(curr.side)
                 }
             }
         }
-        return movedSide?.opposite() ?: previous.sideToMove
+        val movedSides = disappearedSides.intersect(appearedSides)
+        return if (movedSides.size == 1) {
+            movedSides.first().opposite()
+        } else {
+            previous.sideToMove
+        }
     }
 
     private fun isSquareLegalForPiece(piece: Piece, r: Int, c: Int): Boolean {
@@ -437,6 +533,27 @@ class BoardRecognizer(private val context: Context) {
     }
 
     private fun detectPieceSide(bitmap: Bitmap, cx: Int, cy: Int, radius: Float): Side? {
+        // 1. 优先过滤「白色发光走子起点圆点」：白光点中心存在大面积高亮度低饱和纯白像素，真实棋子中心永远为 0%
+        val rCore = (radius * 0.26f).toInt().coerceAtLeast(5)
+        val hsvCore = FloatArray(3)
+        var corePureWhite = 0
+        var coreTotal = 0
+        var cy0 = max(0, cy - rCore)
+        val cy1 = min(bitmap.height - 1, cy + rCore)
+        val cx0 = max(0, cx - rCore)
+        val cx1 = min(bitmap.width - 1, cx + rCore)
+        while (cy0 <= cy1) {
+            var x = cx0
+            while (x <= cx1) {
+                Color.colorToHSV(bitmap.getPixel(x, cy0), hsvCore)
+                if (hsvCore[2] > 0.92f && hsvCore[1] < 0.12f) corePureWhite++
+                coreTotal++
+                x += 2
+            }
+            cy0 += 2
+        }
+        if (coreTotal > 0 && corePureWhite.toFloat() / coreTotal > 0.12f) return null
+
         val r = (radius * 0.62f).toInt().coerceAtLeast(6)
         val minY = max(0, cy - r)
         val maxY = min(bitmap.height - 1, cy + r)
@@ -494,7 +611,7 @@ class BoardRecognizer(private val context: Context) {
             }
         }
 
-        if (inkCount.toFloat() / n < 0.055f) return null
+        if (inkCount.toFloat() / n < 0.10f) return null
 
         val avgRB = sumRB / inkCount
         val avgRG = sumRG / inkCount
